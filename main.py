@@ -38,6 +38,9 @@ class State:
     locations: list[Location]
     visited_locations: list[Location]
     current_mile_marker: float
+    car_color: str
+    damage: float
+    battery_used: float
 
 GAS_PRICE_MULTIPLIER = 3
 GAS_CAR_MPG = 30
@@ -61,31 +64,37 @@ LOCATIONS = [Location("The Car Dealer🚘", 0, 0),
 def index(state: State) -> Page:
     """Ask the user to enter a starting budget."""
     return Page(state, ["Tesla Driving Simulator\n",
-                        "Enter a numerical starting balance:",
+                        "Buy a Tesla, drive to destinations, and compare energy costs.", "\n",
+                        "Hint: enough money to buy a new Tesla vehicle. Cars cost $35,000–$80,000.", "\n",
+                        "Suggested budget: $100,000. Enter whole dollars without commas:",
                         TextBox("budget"), "\n", Button("Submit", "display_vehicle_options")])
 
 @route
 def display_vehicle_options(state: State, budget: str) -> Page:
     """Show the cars the user can afford."""
-    if budget.isdigit():
+    if budget.isascii() and budget.isdigit() and len(budget) <= 12:
         state.user_balance = int(budget)
     else:
-        return index(state)
+        return Page(state, ["Enter a valid whole-dollar budget.", Button("Try again", "index")])
     cars_can_buy = []
     for vehicle in state.vehicles:
         if state.user_balance >= vehicle.price:
-            cars_can_buy.append(vehicle.name)
+            cars_can_buy.append(vehicle.name + " ($" + str(vehicle.price) + ")")
     if len(cars_can_buy) == 0:
         return Page(state, ["You cannot afford a Tesla yet.", Button("Back", "index")])
     return Page(state, ["Select a Tesla to test:",
                         RadioButtonGroup("selected", cars_can_buy), "\n",
+                        "Choose a color (cosmetic only):", RadioButtonGroup("color", ["White", "Black", "Red", "Blue", "Silver"]), "\n",
                         Button("Submit", "select_vehicle")])
 
 @route
-def select_vehicle(state: State, selected: str) -> Page:
+def select_vehicle(state: State, selected: str, color: str) -> Page:
     """Purchase the chosen car and open the map."""
     for vehicle in state.vehicles:
-        if selected == vehicle.name and state.user_balance >= vehicle.price:
+        if selected == vehicle.name + " ($" + str(vehicle.price) + ")" and state.user_balance >= vehicle.price:
+            state.car_color = color
+            if color not in ["White", "Black", "Red", "Blue", "Silver"]:
+                state.car_color = "White"
             # Make a new car so driving does not change the catalog car.
             state.car = Car(vehicle.name, vehicle.max_range, vehicle.efficiency,
                             0, vehicle.max_range, vehicle.price)
@@ -101,7 +110,7 @@ def gasoline_cost_avoided(state: State) -> float:
 
 def energy_savings_text(state: State) -> str:
     """Explain whether electricity cost less or more than gasoline."""
-    difference = gasoline_cost_avoided(state) - state.money_spent_charging
+    difference = gasoline_cost_avoided(state) - state.battery_used * CHARGING_PRICE
     if difference >= 0:
         return "Net energy-cost savings: $" + str(round(difference, 2))
     else:
@@ -112,10 +121,11 @@ def energy_savings_text(state: State) -> str:
 def show_stats(state: State) -> Page:
     """Display the driving and spending statistics."""
     return Page(state, [
-        "Total money spent (car, visits, upgrades, charging): $" +
+        "Total money spent (car, visits, upgrades, charging, repairs, towing): $" +
         str(round(state.total_money_spent, 2)), "\n",
         "Gasoline cost avoided: $" + str(round(gasoline_cost_avoided(state), 2)), "\n",
-        "Charging cost: $" + str(round(state.money_spent_charging, 2)), "\n",
+        "Charging payments: $" + str(round(state.money_spent_charging, 2)), "\n",
+        "Estimated electricity used (including initial battery): $" + str(round(state.battery_used * CHARGING_PRICE, 2)), "\n",
         energy_savings_text(state), "\n",
         "Total miles driven: " + str(round(state.car.miles_driven, 2)), "\n",
         "Places visited: " + str(len(state.visited_locations)), "\n",
@@ -126,20 +136,21 @@ def show_stats(state: State) -> Page:
 @route
 def show_final_stats(state: State) -> Page:
     """Show the final statistics and a simple energy-cost recommendation."""
-    savings = gasoline_cost_avoided(state) - state.money_spent_charging
+    savings = gasoline_cost_avoided(state) - state.battery_used * CHARGING_PRICE
     if state.car.miles_driven > 100 and savings > 20:
         recommendation = "Based on this simulation, the Tesla looks worthwhile."
     else:
         recommendation = "This simulation does not show enough savings to recommend buying."
     return Page(state, [
-        "Total money spent (car, visits, upgrades, charging): $" +
+        "Total money spent (car, visits, upgrades, charging, repairs, towing): $" +
         str(round(state.total_money_spent, 2)), "\n",
         "Gasoline cost avoided: $" + str(round(gasoline_cost_avoided(state), 2)), "\n",
-        "Charging cost: $" + str(round(state.money_spent_charging, 2)), "\n",
+        "Charging payments: $" + str(round(state.money_spent_charging, 2)), "\n",
+        "Estimated electricity used (including initial battery): $" + str(round(state.battery_used * CHARGING_PRICE, 2)), "\n",
         energy_savings_text(state), "\n",
         "Total miles driven: " + str(round(state.car.miles_driven, 2)), "\n",
         "FINAL RECOMMENDATION: " + recommendation, "\n",
-        "This is a simplified comparison, not a full vehicle ownership cost analysis.", "\n",
+        "This is a simplified energy comparison, not a full vehicle ownership cost analysis. Random crashes are fictional, not safety statistics.", "\n",
         Button("Back", "update_map")
     ])
 
@@ -147,10 +158,10 @@ def show_final_stats(state: State) -> Page:
 @route
 def update_balance(state: State, added: str) -> Page:
     """Add money to the user's balance."""
-    if added.isdigit():
+    if added.isascii() and added.isdigit() and len(added) <= 12 and int(added) > 0:
         state.user_balance += int(added)
     else:
-        return open_settings(state)
+        return Page(state, ["Enter a positive whole-dollar amount.", Button("Try again", "open_settings")])
     return Page(state, ["Funds added!\n", "New balance: $" + str(round(state.user_balance, 2)), "\n",
                         Button("Close", "update_map")])
 
@@ -178,13 +189,15 @@ def increase_efficiency(state: State, choice: str) -> Page:
     state.car.efficiency += improvement
     state.user_balance -= price
     state.total_money_spent += price
-    return Page(state, ["Upgrade added!\n", "New efficiency: " + str(state.car.efficiency), "\n",
+    return Page(state, ["Upgrade added!\n", "New efficiency multiplier: " + str(round(state.car.efficiency, 2)), "\n",
                         Button("Close", "update_map")])
 
 @route
 def display_upgrade_shop(state: State) -> Page:
     """Display the available car upgrades."""
-    return Page(state, ["Vehicle efficiency: " + str(state.car.efficiency), "\n",
+    return Page(state, ["Higher efficiency means more road miles per battery unit.", "\n",
+                        "Efficiency multiplier: " + str(round(state.car.efficiency, 2)), "\n",
+                        "Tires add 0.3; spoiler adds 0.4. Upgrades can be purchased repeatedly in this simplified game.", "\n",
                         Button("Upgrade Tires ($800)", "increase_efficiency",
                                arguments={"choice": "tires"}),
                         Button("Upgrade Spoiler ($1000)", "increase_efficiency",
@@ -197,24 +210,32 @@ def charging_station(state: State) -> Page:
     if "Charger" not in state.location.name or state.current_mile_marker != state.location.mile_marker:
         return update_map(state)
     return Page(state, ["Tesla Charging Station\n",
-                        "Current range: " + str(round(state.car.range_remaining, 2)), "\n",
-                        "Maximum range: " + str(state.car.max_range), "\n",
-                        "Price per rated-range mile: $" + str(CHARGING_PRICE), "\n",
+                        "Battery units remaining: " + str(round(state.car.range_remaining, 2)), "\n",
+                        "Battery capacity (units): " + str(state.car.max_range), "\n",
+                        "Price per battery unit: $" + str(CHARGING_PRICE), "\n",
                         "Current balance: $" + str(round(state.user_balance, 2)), "\n",
-                        "Rated-range miles to add:", TextBox("miles"), "\n",
-                        Button("Charge", "charge_car"), Button("Leave", "update_map")])
+                        "Enter whole battery units to add, or choose Fill Battery. Each unit provides " + str(round(state.car.efficiency, 2)) + " road miles.", "\n", TextBox("miles"), "\n",
+                        Button("Charge", "charge_car"), Button("Fill Battery", "fill_battery"), Button("Leave", "update_map")])
 
 @route
 def charge_car(state: State, miles: str) -> Page:
     """Purchase more range if the user has enough money."""
     if "Charger" not in state.location.name or state.current_mile_marker != state.location.mile_marker:
         return update_map(state)
-    if not miles.isdigit():
-        return charging_station(state)
-    miles_to_add = int(miles)
-    cost = miles_to_add * CHARGING_PRICE
+    if not miles.isascii() or not miles.isdigit() or len(miles) > 12:
+        return Page(state, ["Enter positive whole battery units.", Button("Back", "charging_station")])
+    return purchase_charge(state, int(miles))
+
+@route
+def fill_battery(state: State) -> Page:
+    return purchase_charge(state, state.car.max_range - state.car.range_remaining)
+
+def purchase_charge(state: State, miles_to_add: float) -> Page:
+    if "Charger" not in state.location.name or state.current_mile_marker != state.location.mile_marker:
+        return update_map(state)
+    cost = round(miles_to_add * CHARGING_PRICE, 2)
     if miles_to_add <= 0:
-        return charging_station(state)
+        return Page(state, ["No charge requested or battery already full.", Button("Back", "charging_station")])
     if state.car.range_remaining + miles_to_add > state.car.max_range:
         return Page(state, ["Cannot exceed maximum range!",
                             Button("Back", "charging_station")])
@@ -225,7 +246,7 @@ def charge_car(state: State, miles: str) -> Page:
     state.money_spent_charging += cost
     state.total_money_spent += cost
     return Page(state, ["Charging successful!\n",
-                        "Range added: " + str(miles_to_add), "\n",
+                        "Battery units added: " + str(round(miles_to_add, 2)), "\n",
                         "Charging cost: $" + str(round(cost, 2)), "\n",
                         "New range: " + str(round(state.car.range_remaining, 2)), "\n",
                         Button("Continue", "update_map")])
@@ -246,12 +267,18 @@ def go(state: State, destination: str) -> Page:
     if state.car.efficiency <= 0:
         return Page(state, ["Vehicle needs repair.", Button("Back", "update_map")])
     battery_needed = range_needed / state.car.efficiency
-    if state.user_balance < traveling_to.price_to_attend or state.car.range_remaining < battery_needed:
-        return Page(state, ["Not enough money or driving range!", Button("Back", "update_map")])
+    if range_needed == 0:
+        if "Charger" in traveling_to.name:
+            return charging_station(state)
+        return update_map(state)
+    if state.user_balance < traveling_to.price_to_attend:
+        return Page(state, ["Not enough money for this visit.", Button("Add funds", "open_settings"), Button("Back", "update_map")])
+    if state.car.range_remaining < battery_needed:
+        return Page(state, ["Not enough driving range. Charge before traveling.", Button("Back", "update_map")])
     crash_decider = 1
     if range_needed > 0:
-        crash_decider = randint(1, 10)
-    if crash_decider == 10:
+        crash_decider = randint(1, 100)
+    if crash_decider == 100:
         # A crash happens halfway along the road.
         distance_driven = range_needed / 2
         if traveling_to.mile_marker > state.current_mile_marker:
@@ -259,15 +286,18 @@ def go(state: State, destination: str) -> Page:
         else:
             state.current_mile_marker -= distance_driven
         state.car.range_remaining -= distance_driven / state.car.efficiency
+        state.battery_used += distance_driven / state.car.efficiency
         state.car.miles_driven += distance_driven
-        state.car.efficiency -= 0.3
-        if state.car.efficiency < 0.1:
-            state.car.efficiency = 0.1
+        loss = min(0.3, state.car.efficiency - 0.1)
+        state.car.efficiency -= loss
+        state.damage += loss
         return Page(state, ["You crashed!\n", "Miles traveled: " + str(distance_driven),
-                            "New efficiency: " + str(state.car.efficiency),
+                            "New efficiency multiplier: " + str(round(state.car.efficiency, 2)),
                             Button("Close", "update_map"),
-                            Button("Repair", "display_upgrade_shop")])
-    state.car.range_remaining -= battery_needed
+                            "Lower efficiency reduces how far you can drive on the same battery. Random crashes are fictional game events, not real Tesla safety data.",
+                            Button("Repair ($500)", "repair_car")])
+    state.car.range_remaining = max(0, state.car.range_remaining - battery_needed)
+    state.battery_used += battery_needed
     state.car.miles_driven += range_needed
     state.user_balance -= traveling_to.price_to_attend
     state.total_money_spent += traveling_to.price_to_attend
@@ -285,26 +315,80 @@ def go(state: State, destination: str) -> Page:
                         Button("Close", "update_map")])
 
 @route
-def update_map(state: State) -> Page:
-    """Show destination buttons and the car's road position."""
-    location_buttons = []
+def repair_car(state: State) -> Page:
+    if state.damage <= 0:
+        return Page(state, ["No crash damage to repair.", Button("Back", "update_map")])
+    if state.user_balance < 500:
+        return Page(state, ["Repair costs $500.", Button("Add funds", "open_settings"), Button("Back", "update_map")])
+    state.car.efficiency += state.damage
+    state.damage = 0
+    state.user_balance -= 500
+    state.total_money_spent += 500
+    return Page(state, ["Crash damage repaired. Efficiency restored.", Button("Back", "update_map")])
+
+@route
+def tow_to_charger(state: State) -> Page:
+    if abs(state.current_mile_marker - 75) <= state.car.range_remaining * state.car.efficiency:
+        return update_map(state)
+    if state.user_balance < 150:
+        return Page(state, ["Roadside assistance costs $150.", Button("Add funds", "open_settings"), Button("Back", "update_map")])
+    state.user_balance -= 150
+    state.total_money_spent += 150
     for location in state.locations:
-        if location.mile_marker == state.current_mile_marker:
-            button_name = "🚗 " + location.name
+        if location.mile_marker == 75:
+            state.location = location
+            state.current_mile_marker = 75
+    return charging_station(state)
+
+@route
+def update_map(state: State) -> Page:
+    """Show a dashboard and an ordered road map."""
+    road_range = state.car.range_remaining * state.car.efficiency
+    charger_distance = abs(state.current_mile_marker - 75)
+    page_contents = [Header("Driving Dashboard"),
+                     Text(state.car_color + " " + state.car.name), "\n",
+                     Text("Driving range: " + str(round(road_range, 2)) + " miles"), "\n",
+                     Text("Battery: " + str(round(100 * state.car.range_remaining / state.car.max_range, 1)) + "%"), "\n",
+                     Text("Balance: $" + str(round(state.user_balance, 2))), "\n",
+                     Text("Miles driven: " + str(round(state.car.miles_driven, 2))), "\n",
+                     Text("Total spent: $" + str(round(state.total_money_spent, 2))), "\n",
+                     Text("Efficiency multiplier: " + str(round(state.car.efficiency, 2))), "\n",
+                     Text("Charger distance: " + str(round(charger_distance, 2)) + " miles"), "\n"]
+    if charger_distance > road_range:
+        page_contents.append(Text("WARNING: You cannot reach the charger. Use roadside assistance."))
+        page_contents.append(Button("Tow to charger ($150)", "tow_to_charger"))
+    elif road_range - charger_distance < 50:
+        page_contents.append(Text("LOW RANGE: Visit the charger soon."))
+    if state.damage > 0:
+        page_contents.append(Button("Repair crash damage ($500)", "repair_car"))
+    page_contents.append(Header("Road Map — choose a destination"))
+    previous_marker = -1
+    for location in state.locations:
+        if previous_marker < state.current_mile_marker and state.current_mile_marker < location.mile_marker:
+            page_contents.append(Text("🚗 Your car is at mile " + str(round(state.current_mile_marker, 2))))
+            page_contents.append("\n")
+        distance = abs(location.mile_marker - state.current_mile_marker)
+        button_name = str(location.mile_marker) + " mi | " + location.name
+        if distance == 0:
+            button_name = "🚗 " + button_name + " (You are here)"
         else:
-            button_name = location.name
-        location_buttons.append(Button(button_name, "go",
-                                       arguments={"destination": str(location.mile_marker)}))
-    page_contents = [Button("Simulation Stats", "show_stats"),
-                     Button("Settings", "open_settings"),
-                     Header("Choose a location to travel to.")] + location_buttons + ["\n"]
-    if state.current_mile_marker != state.location.mile_marker:
-        page_contents.append(Text("🚗 Car is between locations at mile " +
-                                  str(state.current_mile_marker)))
-    if "Charger" in state.location.name and state.current_mile_marker == state.location.mile_marker:
+            button_name += " | " + str(round(distance, 2)) + " miles away | $" + str(location.price_to_attend)
+            if distance > road_range:
+                button_name += " (Out of range)"
+            elif state.user_balance < location.price_to_attend:
+                button_name += " (Not enough funds)"
+            elif distance + abs(location.mile_marker - 75) > road_range:
+                button_name += " (Charge first recommended)"
+        page_contents.append(Button(button_name, "go", arguments={"destination": str(location.mile_marker)}))
+        page_contents.append("\n")
+        previous_marker = location.mile_marker
+    if state.current_mile_marker == 75:
         page_contents.append(Button("Charge Vehicle", "charging_station"))
-    page_contents.append(Button("UPGRADE SHOP", "display_upgrade_shop"))
-    page_contents.append(Button("QUIT", "show_final_stats"))
+    page_contents.append(Header("More options"))
+    page_contents.append(Button("Detailed Stats", "show_stats"))
+    page_contents.append(Button("Add Funds", "open_settings"))
+    page_contents.append(Button("Upgrade Shop", "display_upgrade_shop"))
+    page_contents.append(Button("Finish Simulation", "show_final_stats"))
     return Page(state, page_contents)
 
 initial = State(None, LOCATIONS[0], 0, 0, 0, [Car("Model S", 380, 1.6, 0, 380, 75000),
@@ -317,6 +401,5 @@ initial = State(None, LOCATIONS[0], 0, 0, 0, [Car("Model S", 380, 1.6, 0, 380, 7
              Location("Disney World🐭", 1000, 100),
              Location("The Restaurant🍔", 120, 125),
              Location("The Club🪩", 180, 175),
-             Location("Home🏡", 0, 200)], [], 0)
+             Location("Home🏡", 0, 200)], [], 0, "White", 0, 0)
 start_server(initial)
-
